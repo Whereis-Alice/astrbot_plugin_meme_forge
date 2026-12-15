@@ -328,8 +328,8 @@
       }
     }
   },
-  "dashboard": {
-    "description": "管理页面",
+  "webui": {
+    "description": "界面设置",
     "type": "object",
     "collapsed": true,
     "items": {

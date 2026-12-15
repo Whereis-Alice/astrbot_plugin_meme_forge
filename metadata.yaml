@@ -1,7 +1,7 @@
 name: astrbot_plugin_meme_forge
 display_name: Meme 工坊
 desc: 用文字、图片和头像制作表情包，支持个人收藏、表情提取、PJSK 贴纸、自制模板和图形管理页面。
-version: v1.11.0
+version: v1.11.1
 author: Whereis-Alice
 repo: https://github.com/Whereis-Alice/astrbot_plugin_meme_forge
 astrbot_version: ">=4.16,<5"

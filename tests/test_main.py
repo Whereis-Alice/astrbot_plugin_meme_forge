@@ -45,7 +45,7 @@ class PluginSchemaTests(unittest.TestCase):
         self.assertTrue(schema["interaction"]["collapsed"] is False)
         self.assertTrue(all(
             schema[group]["collapsed"]
-            for group in ("generation", "collections", "grabber", "maker", "pjsk", "resources", "dashboard")
+            for group in ("generation", "collections", "grabber", "maker", "pjsk", "resources", "webui")
         ))
 
         with tempfile.TemporaryDirectory() as directory:
@@ -65,6 +65,8 @@ class PluginSchemaTests(unittest.TestCase):
         self.assertTrue(get_config_value(raw_config, "transparent_output_as_gif", None))
         self.assertIn("keyword_aliases", raw_config["interaction"])
         self.assertNotIn("keyword_aliases", raw_config)
+        self.assertIn("webui", raw_config)
+        self.assertNotIn("dashboard", raw_config)
 
 
 class RecentMemeTests(unittest.TestCase):

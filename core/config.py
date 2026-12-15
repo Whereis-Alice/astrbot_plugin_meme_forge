@@ -36,7 +36,7 @@ CONFIG_GROUPS: dict[str, str] = {
     "extension_download_timeout": "resources",
     "gouqi_extension_enabled": "resources",
     "gouqi_download_timeout": "resources",
-    "dashboard_preview_max_mb": "dashboard",
+    "dashboard_preview_max_mb": "webui",
 }
 
 

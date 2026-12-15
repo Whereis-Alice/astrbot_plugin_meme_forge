@@ -79,7 +79,7 @@
 | `gouqi_extension_enabled` | `true` | 加载已安装的 Gouqi 模板；重载后生效，关闭后素材保留 |
 | `gouqi_download_timeout` | `600` | Gouqi 素材下载超时，单位秒；重载后生效 |
 
-## Dashboard（dashboard）
+## 界面设置（webui）
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
