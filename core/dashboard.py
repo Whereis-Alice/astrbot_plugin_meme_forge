@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 from . import pjsk, pjsk_catalog
 from .arguments import option_specs_from_params
+from .config import get_config_value
 from .engine import MemeEngine, MemeEngineError
 from .extensions import MemeEmojiExtensionManager
 from .gouqi_extension import GouqiExtensionManager
@@ -59,7 +60,6 @@ def plugin_version() -> str:
         _PLUGIN_VERSION = match.group(1) if match else "unknown"
     return _PLUGIN_VERSION
 
-
 class DashboardError(RuntimeError):
     """Raised for a user-correctable Dashboard request error."""
 
@@ -96,13 +96,7 @@ class MemeDashboard:
         self._preview_lock = asyncio.Lock()
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     @property
     def max_preview_bytes(self) -> int:

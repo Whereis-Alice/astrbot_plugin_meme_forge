@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from astrbot.core import AstrBotConfig
 
 from astrbot_plugin_meme_forge.core.arguments import strip_trigger_prefix
+from astrbot_plugin_meme_forge.core.config import get_config_value
 from astrbot_plugin_meme_forge.main import MemeForgePlugin
 
 
@@ -38,24 +39,32 @@ class PluginSchemaTests(unittest.TestCase):
     def test_keyword_aliases_use_astrbot_template_list_schema(self) -> None:
         schema_path = Path(__file__).parents[1] / "_conf_schema.json"
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        alias_schema = schema["keyword_aliases"]
+        alias_schema = schema["interaction"]["items"]["keyword_aliases"]
         template = alias_schema["templates"]["alias_mapping"]
         self.assertEqual(set(template["items"]), {"alias", "original"})
+        self.assertTrue(schema["interaction"]["collapsed"] is False)
+        self.assertTrue(all(
+            schema[group]["collapsed"]
+            for group in ("generation", "collections", "grabber", "maker", "pjsk", "resources", "dashboard")
+        ))
 
         with tempfile.TemporaryDirectory() as directory:
-            config = AstrBotConfig(
+            raw_config = AstrBotConfig(
                 str(Path(directory) / "config.json"),
                 schema=schema,
             )
-        self.assertEqual(config["keyword_aliases"], [])
-        self.assertEqual(config["max_favorites"], 50)
-        self.assertTrue(config["grabber_enabled"])
-        self.assertEqual(config["grabber_send_mode"], "file")
-        self.assertEqual(config["grabber_max_files"], 8)
-        self.assertEqual(config["history_limit"], 500)
-        self.assertEqual(config["dashboard_preview_max_mb"], 4)
-        self.assertEqual(config["avatar_cache_size"], 20)
-        self.assertTrue(config["transparent_output_as_gif"])
+        self.assertEqual(get_config_value(raw_config, "keyword_aliases", None), [])
+        self.assertEqual(get_config_value(raw_config, "max_favorites", None), 50)
+        self.assertTrue(get_config_value(raw_config, "grabber_enabled", None))
+        self.assertEqual(get_config_value(raw_config, "grabber_send_mode", None), "file")
+        self.assertEqual(get_config_value(raw_config, "grabber_max_files", None), 8)
+        self.assertEqual(get_config_value(raw_config, "history_limit", None), 500)
+        self.assertEqual(get_config_value(raw_config, "dashboard_preview_max_mb", None), 4)
+        self.assertEqual(get_config_value(raw_config, "avatar_cache_size", None), 20)
+        self.assertFalse(get_config_value(raw_config, "allow_private_image_urls", True))
+        self.assertTrue(get_config_value(raw_config, "transparent_output_as_gif", None))
+        self.assertIn("keyword_aliases", raw_config["interaction"])
+        self.assertNotIn("keyword_aliases", raw_config)
 
 
 class RecentMemeTests(unittest.TestCase):
@@ -127,7 +136,7 @@ class DisabledListTests(unittest.TestCase):
         self.assertEqual(plugin._next_disabled_list(["kiss"], False), ["kiss"])
 
 
-class SaveDisabledListTests(unittest.IsolatedAsyncioTestCase):
+class UpdateDisabledListTests(unittest.IsolatedAsyncioTestCase):
     class FakeConfig(dict):
         def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
@@ -136,28 +145,91 @@ class SaveDisabledListTests(unittest.IsolatedAsyncioTestCase):
         def save_config(self) -> None:
             self.saves += 1
 
-    async def test_writes_list_and_saves_once(self) -> None:
+    @classmethod
+    def _plugin(cls, disabled: list[str]) -> MemeForgePlugin:
         plugin = MemeForgePlugin.__new__(MemeForgePlugin)
-        plugin.config = self.FakeConfig({"disabled_memes": ["petpet"]})
+        plugin.config = cls.FakeConfig({"disabled_memes": list(disabled)})
+        plugin.engine = SimpleNamespace(
+            canonical_key=lambda value: {"旧别名": "old_meme"}.get(value, value)
+        )
         plugin._config_lock = asyncio.Lock()
+        return plugin
 
-        await plugin._save_disabled_list(["petpet", "kiss"])
+    async def test_writes_list_and_saves_once(self) -> None:
+        plugin = self._plugin(["petpet"])
+
+        self.assertTrue(await plugin._update_disabled_list(["kiss"], False))
 
         self.assertEqual(plugin.config["disabled_memes"], ["petpet", "kiss"])
         self.assertEqual(plugin.config.saves, 1)
 
-    async def test_concurrent_saves_are_serialised(self) -> None:
+    async def test_updates_the_grouped_astrbot_config_shape(self) -> None:
         plugin = MemeForgePlugin.__new__(MemeForgePlugin)
-        plugin.config = self.FakeConfig({"disabled_memes": []})
+        plugin.config = self.FakeConfig({"collections": {"disabled_memes": ["petpet"]}})
+        plugin.engine = SimpleNamespace(canonical_key=lambda value: value)
         plugin._config_lock = asyncio.Lock()
 
+        self.assertTrue(await plugin._update_disabled_list(["kiss"], False))
+
+        self.assertEqual(
+            plugin.config["collections"]["disabled_memes"], ["petpet", "kiss"]
+        )
+        self.assertNotIn("disabled_memes", plugin.config)
+
+    async def test_repeated_disable_preserves_order_without_saving(self) -> None:
+        plugin = self._plugin(["petpet", "kiss"])
+        self.assertFalse(await plugin._update_disabled_list(["petpet"], False))
+        self.assertEqual(plugin.config["disabled_memes"], ["petpet", "kiss"])
+        self.assertEqual(plugin.config.saves, 0)
+
+    async def test_concurrent_disables_keep_both_independent_changes(self) -> None:
+        plugin = self._plugin([])
+
         await asyncio.gather(
-            plugin._save_disabled_list(["a"]),
-            plugin._save_disabled_list(["a", "b"]),
+            plugin._update_disabled_list(["a"], False),
+            plugin._update_disabled_list(["b"], False),
         )
 
         self.assertEqual(plugin.config.saves, 2)
-        self.assertIn(plugin.config["disabled_memes"], (["a"], ["a", "b"]))
+        self.assertEqual(set(plugin.config["disabled_memes"]), {"a", "b"})
+
+    async def test_concurrent_enable_and_disable_keep_both_changes(self) -> None:
+        plugin = self._plugin(["a", "旧别名"])
+
+        await asyncio.gather(
+            plugin._update_disabled_list(["a", "old_meme"], True),
+            plugin._update_disabled_list(["b"], False),
+        )
+
+        self.assertEqual(plugin.config.saves, 2)
+        self.assertEqual(plugin.config["disabled_memes"], ["b"])
+
+    async def test_save_failure_restores_previous_in_memory_state(self) -> None:
+        plugin = self._plugin(["petpet"])
+
+        def fail_to_save() -> None:
+            raise OSError("disk full")
+
+        plugin.config.save_config = fail_to_save
+        with self.assertRaisesRegex(OSError, "disk full"):
+            await plugin._update_disabled_list(["kiss"], False)
+        self.assertEqual(plugin.config["disabled_memes"], ["petpet"])
+
+    async def test_chat_commands_share_atomic_update_path(self) -> None:
+        plugin = self._plugin(["a"])
+
+        async def collect(handler, message: str) -> list[str]:
+            event = SimpleNamespace(message_str=message, plain_result=lambda text: text)
+            return [result async for result in handler(event)]
+
+        responses = await asyncio.gather(
+            collect(plugin.enable_meme, "/meme工坊启用 a"),
+            collect(plugin.disable_meme, "/meme工坊禁用 b"),
+        )
+
+        self.assertEqual(plugin.config["disabled_memes"], ["b"])
+        self.assertEqual(plugin.config.saves, 2)
+        self.assertEqual(responses, [["已启用 meme：a"], ["已禁用 meme：b"]])
 
 
 if __name__ == "__main__":

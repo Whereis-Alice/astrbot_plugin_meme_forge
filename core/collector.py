@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import os
+import socket
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote, urlparse
-from urllib.request import url2pathname
+from urllib.parse import quote, unquote, urljoin, urlparse
+from urllib.request import getproxies, url2pathname
 
 import aiohttp
 from astrbot.api import logger
 from astrbot.api import message_components as Comp
 from astrbot.api.event import AstrMessageEvent
+from yarl import URL
 
 from .arguments import (
     MemeArgumentParser,
@@ -21,14 +24,51 @@ from .arguments import (
     OptionValue,
     option_specs_from_params,
 )
+from .config import get_config_value
 from .engine import MemeInputs
 
 QQ_OFFICIAL_PLATFORMS = frozenset({"qq_official", "qq_official_webhook"})
 AVATAR_DOWNLOAD_LIMIT = 2 * 1024 * 1024
+IMAGE_DOWNLOAD_TIMEOUT = 30
+MAX_IMAGE_REDIRECTS = 5
 
 
 class InputCollectionError(RuntimeError):
     pass
+
+
+def _require_public_address(address: str) -> None:
+    """Reject local and special-use destinations, including IPv4-mapped IPv6."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError as exc:
+        raise InputCollectionError("图片地址没有解析为有效 IP") from exc
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped:
+        parsed = parsed.ipv4_mapped
+    if not parsed.is_global or parsed.is_multicast or parsed.is_reserved:
+        raise InputCollectionError("不能从本机、内网或保留地址下载图片")
+
+
+class _PublicImageResolver(aiohttp.resolver.ThreadedResolver):
+    """Check the actual connector DNS results to prevent DNS rebinding."""
+
+    def __init__(self, trusted_proxy_hosts: set[str] | None = None) -> None:
+        super().__init__()
+        self._trusted_proxy_hosts = trusted_proxy_hosts or set()
+
+    async def resolve(
+        self,
+        host: str,
+        port: int = 0,
+        family: socket.AddressFamily = socket.AF_INET,
+    ):
+        results = await super().resolve(host, port, family)
+        if not results:
+            raise InputCollectionError("图片地址没有可用的 IP")
+        if host.casefold().rstrip(".") not in self._trusted_proxy_hosts:
+            for result in results:
+                _require_public_address(result["host"])
+        return results
 
 
 @dataclass(slots=True)
@@ -42,16 +82,12 @@ class ParamsCollector:
     def __init__(self, config: Any):
         self.config = config
         self._session: aiohttp.ClientSession | None = None
+        self._sessions: dict[bool, aiohttp.ClientSession] = {}
+        self._resolvers: dict[bool, aiohttp.abc.AbstractResolver] = {}
         self._avatar_cache: OrderedDict[str, bytes] = OrderedDict()
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     @property
     def max_input_bytes(self) -> int:
@@ -62,11 +98,81 @@ class ParamsCollector:
     def avatar_cache_size(self) -> int:
         return max(0, min(int(self._config_value("avatar_cache_size", 20)), 256))
 
-    async def _get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=30, connect=10, sock_read=20)
-            self._session = aiohttp.ClientSession(timeout=timeout, trust_env=True)
-        return self._session
+    async def _get_session(self, allow_private: bool = False) -> aiohttp.ClientSession:
+        session = self._sessions.get(allow_private)
+        if session is None or session.closed:
+            timeout = aiohttp.ClientTimeout(
+                total=IMAGE_DOWNLOAD_TIMEOUT, connect=10, sock_read=20
+            )
+            resolver: aiohttp.abc.AbstractResolver
+            if allow_private:
+                resolver = aiohttp.resolver.ThreadedResolver()
+            else:
+                resolver = _PublicImageResolver(self._trusted_proxy_hosts())
+            self._resolvers[allow_private] = resolver
+            connector = aiohttp.TCPConnector(resolver=resolver)
+            session = aiohttp.ClientSession(
+                connector=connector, timeout=timeout, trust_env=True
+            )
+            self._sessions[allow_private] = session
+        self._session = session
+        return session
+
+    @staticmethod
+    def _trusted_proxy_hosts() -> set[str]:
+        """Permit explicitly configured local proxy endpoints as deployment trust.
+
+        The requested image URL is still independently checked. A proxy resolves
+        its upstream itself, so its DNS policy remains the operator's boundary.
+        """
+        hosts: set[str] = set()
+        for proxy in getproxies().values():
+            try:
+                host = URL(proxy).host
+            except (TypeError, ValueError, UnicodeError):
+                continue
+            if host:
+                hosts.add(host.casefold().rstrip("."))
+        return hosts
+
+    async def _validate_download_url(
+        self,
+        source: str,
+        *,
+        allow_private: bool = False,
+    ) -> str:
+        """Validate each destination before opening a request or a redirect."""
+        try:
+            if any(ord(char) < 32 or ord(char) == 127 for char in source):
+                raise ValueError("control character")
+            url = URL(source)
+            if url.scheme not in {"http", "https"}:
+                raise InputCollectionError(
+                    f"不支持的图片地址协议: {url.scheme or 'unknown'}"
+                )
+            host = url.host
+            port = url.port
+            if not host or url.user is not None or url.password is not None:
+                raise ValueError("missing host or embedded credentials")
+            if "%" in host:
+                raise ValueError("IPv6 scope is not allowed")
+        except (TypeError, ValueError, UnicodeError) as exc:
+            raise InputCollectionError("图片地址格式无效") from exc
+        if not allow_private:
+            normalized_host = host.casefold().rstrip(".")
+            if normalized_host in self._trusted_proxy_hosts():
+                raise InputCollectionError("不能直接下载已配置代理地址上的图片")
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                resolver = self._resolvers.get(False)
+                if not isinstance(resolver, _PublicImageResolver):
+                    resolver = _PublicImageResolver(self._trusted_proxy_hosts())
+                    self._resolvers[False] = resolver
+                await resolver.resolve(host, port or 0, socket.AF_UNSPEC)
+            else:
+                _require_public_address(host)
+        return str(url.with_fragment(None))
 
     async def _download_image(
         self,
@@ -74,33 +180,51 @@ class ParamsCollector:
         *,
         max_bytes: int | None = None,
     ) -> bytes:
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"}:
-            raise InputCollectionError(
-                f"不支持的图片地址协议: {parsed.scheme or 'unknown'}"
-            )
-
         size_limit = self.max_input_bytes
         if max_bytes is not None:
             size_limit = min(size_limit, max(1, max_bytes))
 
-        session = await self._get_session()
-        async with session.get(url, allow_redirects=True) as response:
-            response.raise_for_status()
-            if response.content_length and response.content_length > size_limit:
-                raise InputCollectionError(
-                    f"输入图片超过 {size_limit // 1024 // 1024} MB 限制"
-                )
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in response.content.iter_chunked(64 * 1024):
-                size += len(chunk)
-                if size > size_limit:
+        allow_private = bool(self._config_value("allow_private_image_urls", False))
+        return await asyncio.wait_for(
+            self._download_image_response(url, size_limit, allow_private),
+            timeout=IMAGE_DOWNLOAD_TIMEOUT,
+        )
+
+    async def _download_image_response(
+        self,
+        url: str,
+        size_limit: int,
+        allow_private: bool,
+    ) -> bytes:
+        for redirects in range(MAX_IMAGE_REDIRECTS + 1):
+            url = await self._validate_download_url(
+                url,
+                allow_private=allow_private,
+            )
+            session = await self._get_session(allow_private)
+            async with session.get(url, allow_redirects=False) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location")
+                    if not location or redirects == MAX_IMAGE_REDIRECTS:
+                        raise InputCollectionError("图片地址重定向无效或次数过多")
+                    url = urljoin(url, location)
+                    continue
+                response.raise_for_status()
+                if response.content_length and response.content_length > size_limit:
                     raise InputCollectionError(
                         f"输入图片超过 {size_limit // 1024 // 1024} MB 限制"
                     )
-                chunks.append(chunk)
-            return b"".join(chunks)
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    size += len(chunk)
+                    if size > size_limit:
+                        raise InputCollectionError(
+                            f"输入图片超过 {size_limit // 1024 // 1024} MB 限制"
+                        )
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        raise InputCollectionError("图片地址重定向次数过多")
 
     async def _decode_image(self, source: str) -> bytes:
         if source.startswith("base64://"):
@@ -524,6 +648,12 @@ class ParamsCollector:
         return MemeInputs(images=images, texts=texts, options=generation_options)
 
     async def close(self) -> None:
-        if self._session is not None and not self._session.closed:
-            await self._session.close()
+        for session in self._sessions.values():
+            if not session.closed:
+                await session.close()
+        for resolver in self._resolvers.values():
+            await resolver.close()
+        self._session = None
+        self._sessions.clear()
+        self._resolvers.clear()
         self._avatar_cache.clear()

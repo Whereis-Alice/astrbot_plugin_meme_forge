@@ -1,270 +1,349 @@
 {
-  "require_wake": {
-    "description": "要求先唤醒机器人",
-    "hint": "开启后，群聊需要 AstrBot 唤醒前缀或 @机器人；私聊遵循 AstrBot 的私聊唤醒设置。",
-    "type": "bool",
-    "default": true
-  },
-  "trigger_prefix": {
-    "description": "Meme 工坊触发前缀",
-    "hint": "默认使用 /meme 关键词 参数，与原 memelite 插件隔离。设为空字符串后可直接使用 /关键词 参数。",
-    "type": "string",
-    "default": "meme"
-  },
-  "fuzzy_match": {
-    "description": "模糊匹配触发词",
-    "hint": "开启后会在整条消息中查找关键词，容易误触发，默认关闭。",
-    "type": "bool",
-    "default": false
-  },
-  "keyword_aliases": {
-    "description": "自定义关键词别名",
-    "hint": "将自定义触发词映射到已有 meme 名称或关键词。配置修改后立即生效。",
-    "type": "template_list",
-    "templates": {
-      "alias_mapping": {
-        "name": "关键词别名",
-        "items": {
-          "alias": {
-            "description": "自定义触发词",
-            "type": "string",
-            "default": ""
-          },
-          "original": {
-            "description": "已有名称或关键词",
-            "type": "string",
-            "default": ""
+  "interaction": {
+    "description": "触发方式",
+    "type": "object",
+    "collapsed": false,
+    "items": {
+      "require_wake": {
+        "description": "要求先唤醒机器人",
+        "hint": "开启后，群聊需要 AstrBot 唤醒前缀或 @机器人；私聊遵循 AstrBot 的私聊唤醒设置。",
+        "type": "bool",
+        "default": true
+      },
+      "trigger_prefix": {
+        "description": "Meme 工坊触发前缀",
+        "hint": "默认使用 /meme 关键词 参数。留空后可直接使用 /关键词 参数，可能与其他插件重复响应。",
+        "type": "string",
+        "default": "meme"
+      },
+      "fuzzy_match": {
+        "description": "模糊匹配触发词",
+        "hint": "开启后会在整条消息中查找关键词，容易误触发，默认关闭。",
+        "type": "bool",
+        "default": false
+      },
+      "keyword_aliases": {
+        "description": "自定义关键词别名",
+        "hint": "将自定义触发词映射到已有 meme 名称或关键词。配置修改后立即生效。",
+        "type": "template_list",
+        "templates": {
+          "alias_mapping": {
+            "name": "关键词别名",
+            "items": {
+              "alias": {
+                "description": "自定义触发词",
+                "type": "string",
+                "default": ""
+              },
+              "original": {
+                "description": "已有名称或关键词",
+                "type": "string",
+                "default": ""
+              }
+            }
           }
-        }
+        },
+        "default": []
       }
-    },
-    "default": []
+    }
   },
-  "disabled_memes": {
-    "description": "禁用的 meme",
-    "hint": "推荐通过 /meme工坊禁用 和 /meme工坊启用 管理，内部保存稳定的 meme key。",
-    "type": "list",
-    "default": []
+  "generation": {
+    "description": "生成与图片",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "generation_timeout": {
+        "description": "单次生成超时（秒）",
+        "type": "int",
+        "slider": {
+          "min": 10,
+          "max": 120,
+          "step": 5
+        },
+        "default": 30,
+        "hint": "超时后会返回提示；正在计算的任务仍占用并发名额，完成后才释放。"
+      },
+      "max_parallel_generations": {
+        "description": "最大并行生成数",
+        "hint": "限制同时运行的 CPU 密集型生成任务，防止突发请求拖慢 AstrBot。重载插件后生效。",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 8,
+          "step": 1
+        },
+        "default": 2
+      },
+      "compress_output": {
+        "description": "压缩过大的静态输出图",
+        "hint": "GIF 等动画不会被压缩。",
+        "type": "bool",
+        "default": true
+      },
+      "max_output_size": {
+        "description": "静态输出图最大边长",
+        "type": "int",
+        "slider": {
+          "min": 256,
+          "max": 2048,
+          "step": 128
+        },
+        "default": 512
+      },
+      "transparent_output_as_gif": {
+        "description": "透明图片改用 GIF 发送",
+        "hint": "QQ 手机端不显示 PNG 的透明像素（透明区域会变成黑块），开启后自动把含透明区域的输出图转成 GIF 发送；不透明图片、GIF 和 JPEG 保持原样。",
+        "type": "bool",
+        "default": true
+      },
+      "max_input_image_mb": {
+        "description": "单张输入图片上限（MB）",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 100,
+          "step": 1
+        },
+        "default": 20
+      },
+      "avatar_cache_size": {
+        "description": "头像内存缓存数量",
+        "hint": "缓存 QQ 和 QQ 官方 Bot 头像以减少重复下载；只保存在内存中，重载插件后清空。设为 0 可关闭。",
+        "type": "int",
+        "slider": {
+          "min": 0,
+          "max": 256,
+          "step": 1
+        },
+        "default": 20
+      },
+      "allow_private_image_urls": {
+        "description": "允许从内网地址下载图片",
+        "hint": "默认关闭，防止聊天中的图片地址访问本机或内网服务。只有可信的适配器使用内网 HTTP 媒体服务时才开启。使用代理时，代理自身的上游解析和访问策略由管理员负责。重载插件后生效。",
+        "type": "bool",
+        "default": false
+      }
+    }
   },
-  "max_favorites": {
-    "description": "每个用户最多收藏的 meme 数量",
-    "hint": "收藏按平台和用户 ID 独立保存；超出数量后会移除最早收藏的项目。",
-    "type": "int",
-    "slider": {
-      "min": 10,
-      "max": 200,
-      "step": 10
-    },
-    "default": 50
+  "collections": {
+    "description": "收藏与记录",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "max_favorites": {
+        "description": "每个用户最多收藏的 meme 数量",
+        "hint": "收藏按平台和用户 ID 独立保存；超出数量后会移除最早收藏的项目。",
+        "type": "int",
+        "slider": {
+          "min": 10,
+          "max": 200,
+          "step": 10
+        },
+        "default": 50
+      },
+      "history_limit": {
+        "description": "最近生成记录上限",
+        "hint": "仅保存成功生成的 key、触发词、用户和会话信息，不保存图片内容。",
+        "type": "int",
+        "slider": {
+          "min": 100,
+          "max": 2000,
+          "step": 100
+        },
+        "default": 500
+      },
+      "disabled_memes": {
+        "description": "禁用的 meme",
+        "hint": "通过聊天指令或管理页面启停表情；内部保存模板标识。",
+        "type": "list",
+        "default": []
+      }
+    }
   },
-  "generation_timeout": {
-    "description": "单次生成超时（秒）",
-    "type": "int",
-    "slider": {
-      "min": 10,
-      "max": 120,
-      "step": 5
-    },
-    "default": 30
+  "grabber": {
+    "description": "表情提取",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "grabber_enabled": {
+        "description": "启用表情提取",
+        "hint": "允许通过 /meme工坊提取 提取当前消息或引用消息中的图片、QQ 表情。",
+        "type": "bool",
+        "default": true
+      },
+      "grabber_send_mode": {
+        "description": "提取结果发送方式",
+        "hint": "默认发送方式；单次可在 /meme提取 后附“图片”或“文件”覆盖。动画表情始终作为文件发送，以避免部分平台丢失动画帧。",
+        "type": "string",
+        "options": [
+          "file",
+          "image"
+        ],
+        "default": "file",
+        "labels": [
+          "文件",
+          "图片"
+        ]
+      },
+      "grabber_max_files": {
+        "description": "单次最多提取文件数",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 20,
+          "step": 1
+        },
+        "default": 8
+      },
+      "grabber_retention_minutes": {
+        "description": "提取文件保留时间（分钟）",
+        "hint": "文件暂存于插件数据目录，超时后自动清理；发送完成后不会立即删除。",
+        "type": "int",
+        "slider": {
+          "min": 5,
+          "max": 10080,
+          "step": 5
+        },
+        "default": 60
+      },
+      "grabber_list_mode": {
+        "description": "提取功能群组范围",
+        "hint": "仅影响群聊；私聊不受此项限制。白名单和黑名单的群号每行一个。",
+        "type": "string",
+        "options": [
+          "disabled",
+          "whitelist",
+          "blacklist"
+        ],
+        "default": "disabled",
+        "labels": [
+          "不限制",
+          "只允许列表中的群",
+          "排除列表中的群"
+        ]
+      },
+      "grabber_group_list": {
+        "description": "提取功能群号列表",
+        "type": "text",
+        "default": ""
+      }
+    }
   },
-  "max_parallel_generations": {
-    "description": "最大并行生成数",
-    "hint": "限制同时运行的 CPU 密集型生成任务，防止突发请求拖慢 AstrBot。重载插件后生效。",
-    "type": "int",
-    "slider": {
-      "min": 1,
-      "max": 8,
-      "step": 1
-    },
-    "default": 2
+  "maker": {
+    "description": "自制模板",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "maker_enabled": {
+        "description": "启用自制表情包模板（工作台）",
+        "hint": "开启后会加载插件数据目录 maker/ 下的自制模板，并在 WebUI 中显示“工作台”。关闭后模板文件保留但不注册触发词。",
+        "type": "bool",
+        "default": true
+      }
+    }
   },
-  "compress_output": {
-    "description": "压缩过大的静态输出图",
-    "hint": "GIF 等动画不会被压缩。",
-    "type": "bool",
-    "default": true
+  "pjsk": {
+    "description": "PJSK 表情工坊",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "pjsk_enabled": {
+        "description": "启用 PJSK 表情工坊",
+        "hint": "开启后注册 /sk表情、/sk 等指令，并在 WebUI 显示“PJSK”页。底图与字体需管理员执行 /sk素材安装 确认 后才会下载，插件本体不附带任何素材。",
+        "type": "bool",
+        "default": true
+      },
+      "pjsk_output_scale": {
+        "description": "PJSK 表情输出倍数",
+        "hint": "底图为 296x256，倍数越大越清晰、文件越大。单次可用 --scale 覆盖。",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 4,
+          "step": 1
+        },
+        "default": 2
+      },
+      "pjsk_download_timeout": {
+        "description": "PJSK 素材下载超时（秒）",
+        "hint": "首次安装需从两个 MIT 源仓库下载约 65 MB（787 张底图 + 手写字体），网络较慢时可调大。重载插件后生效。",
+        "type": "int",
+        "slider": {
+          "min": 120,
+          "max": 3600,
+          "step": 60
+        },
+        "default": 1800
+      }
+    }
   },
-  "max_output_size": {
-    "description": "静态输出图最大边长",
-    "type": "int",
-    "slider": {
-      "min": 256,
-      "max": 2048,
-      "step": 128
-    },
-    "default": 512
+  "resources": {
+    "description": "资源与扩展",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "check_resources_on_start": {
+        "description": "启动时后台检查内置资源",
+        "hint": "默认关闭以避免启动阶段长时间等待；可手动执行 /meme工坊资源检查。",
+        "type": "bool",
+        "default": false
+      },
+      "resource_check_timeout": {
+        "description": "资源检查超时（秒）",
+        "type": "int",
+        "slider": {
+          "min": 30,
+          "max": 900,
+          "step": 30
+        },
+        "default": 180
+      },
+      "extension_download_timeout": {
+        "description": "meme_emoji 扩展下载超时（秒）",
+        "hint": "扩展资源超过 400 MB，网络较慢时可适当调大。重载插件后生效。",
+        "type": "int",
+        "slider": {
+          "min": 300,
+          "max": 7200,
+          "step": 300
+        },
+        "default": 1800
+      },
+      "gouqi_extension_enabled": {
+        "description": "启用 Gouqi 扩展",
+        "hint": "安装 Gouqi 审阅素材后加载对应模板。关闭后保留素材但不注册模板，重载插件后生效。",
+        "type": "bool",
+        "default": true
+      },
+      "gouqi_download_timeout": {
+        "description": "Gouqi 扩展下载超时（秒）",
+        "hint": "仅下载固定审阅提交中的约 7 MB 素材，不执行上游 Python。重载插件后生效。",
+        "type": "int",
+        "slider": {
+          "min": 60,
+          "max": 1800,
+          "step": 60
+        },
+        "default": 600
+      }
+    }
   },
-  "transparent_output_as_gif": {
-    "description": "透明图片改用 GIF 发送",
-    "hint": "QQ 手机端不显示 PNG 的透明像素（透明区域会变成黑块），开启后自动把含透明区域的输出图转成 GIF 发送；不透明图片、GIF 和 JPEG 保持原样。",
-    "type": "bool",
-    "default": true
-  },
-  "max_input_image_mb": {
-    "description": "单张输入图片上限（MB）",
-    "type": "int",
-    "slider": {
-      "min": 1,
-      "max": 100,
-      "step": 1
-    },
-    "default": 20
-  },
-  "avatar_cache_size": {
-    "description": "头像内存缓存数量",
-    "hint": "缓存 QQ 和 QQ 官方 Bot 头像以减少重复下载；只保存在内存中，重载插件后清空。设为 0 可关闭。",
-    "type": "int",
-    "slider": {
-      "min": 0,
-      "max": 256,
-      "step": 1
-    },
-    "default": 20
-  },
-  "check_resources_on_start": {
-    "description": "启动时后台检查内置资源",
-    "hint": "默认关闭以避免启动阶段长时间等待；可手动执行 /meme工坊资源检查。",
-    "type": "bool",
-    "default": false
-  },
-  "resource_check_timeout": {
-    "description": "资源检查超时（秒）",
-    "type": "int",
-    "slider": {
-      "min": 30,
-      "max": 900,
-      "step": 30
-    },
-    "default": 180
-  },
-  "extension_download_timeout": {
-    "description": "meme_emoji 扩展下载超时（秒）",
-    "hint": "扩展资源超过 400 MB，网络较慢时可适当调大。重载插件后生效。",
-    "type": "int",
-    "slider": {
-      "min": 300,
-      "max": 7200,
-      "step": 300
-    },
-    "default": 1800
-  },
-  "gouqi_extension_enabled": {
-    "description": "启用 Gouqi 扩展",
-    "hint": "安装 Gouqi 审阅素材后加载对应模板。关闭后保留素材但不注册模板，重载插件后生效。",
-    "type": "bool",
-    "default": true
-  },
-  "gouqi_download_timeout": {
-    "description": "Gouqi 扩展下载超时（秒）",
-    "hint": "仅下载固定审阅提交中的约 7 MB 素材，不执行上游 Python。重载插件后生效。",
-    "type": "int",
-    "slider": {
-      "min": 60,
-      "max": 1800,
-      "step": 60
-    },
-    "default": 600
-  },
-  "grabber_enabled": {
-    "description": "启用表情提取",
-    "hint": "允许通过 /meme工坊提取 提取当前消息或引用消息中的图片、QQ 表情。",
-    "type": "bool",
-    "default": true
-  },
-  "grabber_send_mode": {
-    "description": "提取结果发送方式",
-    "hint": "默认发送方式；单次可在 /meme提取 后附“图片”或“文件”覆盖。动画表情始终作为文件发送，以避免部分平台丢失动画帧。",
-    "type": "string",
-    "options": ["file", "image"],
-    "default": "file"
-  },
-  "grabber_max_files": {
-    "description": "单次最多提取文件数",
-    "type": "int",
-    "slider": {
-      "min": 1,
-      "max": 20,
-      "step": 1
-    },
-    "default": 8
-  },
-  "grabber_retention_minutes": {
-    "description": "提取文件保留时间（分钟）",
-    "hint": "文件暂存于插件数据目录，超时后自动清理；发送完成后不会立即删除。",
-    "type": "int",
-    "slider": {
-      "min": 5,
-      "max": 10080,
-      "step": 5
-    },
-    "default": 60
-  },
-  "grabber_list_mode": {
-    "description": "提取功能群组范围",
-    "hint": "仅影响群聊；私聊不受此项限制。白名单和黑名单的群号每行一个。",
-    "type": "string",
-    "options": ["disabled", "whitelist", "blacklist"],
-    "default": "disabled"
-  },
-  "grabber_group_list": {
-    "description": "提取功能群号列表",
-    "type": "text",
-    "default": ""
-  },
-  "history_limit": {
-    "description": "最近生成记录上限",
-    "hint": "仅保存成功生成的 key、触发词、用户和会话信息，不保存图片内容。",
-    "type": "int",
-    "slider": {
-      "min": 100,
-      "max": 2000,
-      "step": 100
-    },
-    "default": 500
-  },
-  "maker_enabled": {
-    "description": "启用自制表情包模板（工作台）",
-    "hint": "开启后会加载插件数据目录 maker/ 下的自制模板，并在 WebUI 中显示“工作台”。关闭后模板文件保留但不注册触发词。",
-    "type": "bool",
-    "default": true
-  },
-  "pjsk_enabled": {
-    "description": "启用 PJSK 表情工坊",
-    "hint": "开启后注册 /sk表情、/sk 等指令，并在 WebUI 显示“PJSK”页。底图与字体需管理员执行 /sk素材安装 确认 后才会下载，插件本体不附带任何素材。",
-    "type": "bool",
-    "default": true
-  },
-  "pjsk_download_timeout": {
-    "description": "PJSK 素材下载超时（秒）",
-    "hint": "首次安装需从两个 MIT 源仓库下载约 65 MB（787 张底图 + 手写字体），网络较慢时可调大。重载插件后生效。",
-    "type": "int",
-    "slider": {
-      "min": 120,
-      "max": 3600,
-      "step": 60
-    },
-    "default": 1800
-  },
-  "pjsk_output_scale": {
-    "description": "PJSK 表情输出倍数",
-    "hint": "底图为 296x256，倍数越大越清晰、文件越大。单次可用 --scale 覆盖。",
-    "type": "int",
-    "slider": {
-      "min": 1,
-      "max": 4,
-      "step": 1
-    },
-    "default": 2
-  },
-  "dashboard_preview_max_mb": {
-    "description": "WebUI 单张预览和素材大小上限（MB）",
-    "hint": "超过此限制的图片不会传送到浏览器。",
-    "type": "int",
-    "slider": {
-      "min": 1,
-      "max": 16,
-      "step": 1
-    },
-    "default": 4
+  "dashboard": {
+    "description": "管理页面",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "dashboard_preview_max_mb": {
+        "description": "WebUI 单张预览和素材大小上限（MB）",
+        "hint": "超过此限制的图片不会传送到浏览器。",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 16,
+          "step": 1
+        },
+        "default": 4
+      }
+    }
   }
 }

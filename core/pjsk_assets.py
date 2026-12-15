@@ -24,6 +24,7 @@ import aiohttp
 from astrbot.api import logger
 
 from . import pjsk_catalog as catalog
+from .config import get_config_value
 
 
 class PjskAssetError(RuntimeError):
@@ -88,13 +89,7 @@ class PjskAssetManager:
     # ------------------------------------------------------------------ config
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:

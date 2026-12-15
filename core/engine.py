@@ -17,6 +17,7 @@ from astrbot.api import logger
 from PIL import Image as PILImage
 
 from .arguments import OptionValue, format_option_spec, option_specs_from_params
+from .config import get_config_value
 
 
 class MemeEngineError(RuntimeError):
@@ -73,13 +74,7 @@ class MemeEngine:
         return "unknown"
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     @staticmethod
     def _module_is_ready(module: Any) -> bool:
@@ -334,6 +329,35 @@ class MemeEngine:
         """Choose one enabled meme from the complete runtime-loaded library."""
         candidates = self.available_memes()
         return random.choice(candidates) if candidates else None
+
+    def search_memes(self, query: str) -> list[Any]:
+        """Search runtime keys, keywords, tags and active aliases, exact first."""
+        needle = query.strip().casefold()
+        if not needle:
+            return []
+        self._refresh_aliases()
+        aliases_by_key: dict[str, list[str]] = {}
+        for alias in self._custom_aliases():
+            target = self._trigger_map.get(alias)
+            if target is not None:
+                aliases_by_key.setdefault(str(target.key), []).append(alias)
+
+        matches: list[tuple[bool, str, str, Any]] = []
+        for meme in self.memes:
+            key = str(meme.key)
+            fields = {
+                value.casefold()
+                for value in (
+                    key,
+                    *self.get_keywords(meme),
+                    *self.get_tags(meme),
+                    *aliases_by_key.get(key, []),
+                )
+            }
+            if any(needle in value for value in fields):
+                matches.append((needle not in fields, key.casefold(), key, meme))
+        matches.sort(key=lambda item: item[:3])
+        return [item[3] for item in matches]
 
     def _refresh_aliases(self) -> None:
         # Configuration can be edited in WebUI without reloading the plugin,

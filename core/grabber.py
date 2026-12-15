@@ -15,6 +15,7 @@ from astrbot.api import message_components as Comp
 from astrbot.api.event import AstrMessageEvent
 
 from .collector import InputCollectionError, ParamsCollector
+from .config import get_config_value
 
 
 class MemeGrabError(RuntimeError):
@@ -54,13 +55,7 @@ class MemeGrabber:
         self.config = config
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     @property
     def max_files(self) -> int:

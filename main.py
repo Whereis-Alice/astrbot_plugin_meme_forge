@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +20,7 @@ from quart import jsonify, request
 from .core import pjsk, pjsk_catalog
 from .core.arguments import command_tokens, strip_trigger_prefix
 from .core.collector import InputCollectionError, ParamsCollector
+from .core.config import get_config_value, set_config_value
 from .core.dashboard import DashboardError, MemeDashboard
 from .core.engine import MemeEngine, MemeEngineError, MemeGenerationError
 from .core.extensions import ExtensionInstallError, MemeEmojiExtensionManager
@@ -123,13 +124,7 @@ class MemeForgePlugin(Star):
         self._register_dashboard_apis()
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     @staticmethod
     def _command_args(event: AstrMessageEvent) -> tuple[str, ...]:
@@ -514,17 +509,71 @@ class MemeForgePlugin(Star):
     def _next_disabled_list(self, keys: list[str], enabled: bool) -> list[str]:
         """Return the disabled list after enabling or disabling canonical keys."""
         targets = set(keys)
+        disabled = self._disabled_keys()
+        if not enabled:
+            already_disabled = {
+                self.engine.canonical_key(value) or value for value in disabled
+            }
+            return [*disabled, *sorted(targets - already_disabled)]
         remaining = [
             value
-            for value in self._disabled_keys()
+            for value in disabled
             if value not in targets and self.engine.canonical_key(value) not in targets
         ]
-        return remaining if enabled else [*remaining, *sorted(targets)]
+        return remaining
 
-    async def _save_disabled_list(self, updated: list[str]) -> None:
+    async def _update_disabled_list(self, keys: list[str], enabled: bool) -> bool:
+        """Apply one enable/disable operation without losing concurrent changes."""
         async with self._config_lock:
-            self.config["disabled_memes"] = updated
-            await asyncio.to_thread(self.config.save_config)
+            previous = self._disabled_keys()
+            updated = self._next_disabled_list(keys, enabled)
+            if updated == previous:
+                return False
+            set_config_value(self.config, "disabled_memes", updated)
+            try:
+                await asyncio.to_thread(self.config.save_config)
+            except Exception:
+                set_config_value(self.config, "disabled_memes", previous)
+                raise
+            return True
+
+    async def _run_with_generation_slot(
+        self,
+        operation: Coroutine[Any, Any, bytes],
+        timeout: float,
+    ) -> bytes:
+        """Keep a render slot occupied until its underlying work really ends.
+
+        ``wait_for`` cancels the coroutine it awaits, but cancellation cannot stop
+        CPU work already running in ``asyncio.to_thread``. Shielding the task lets
+        it finish in the background while its completion callback releases the
+        slot, so repeated timeouts cannot exceed the configured render limit.
+        """
+        task = asyncio.create_task(operation)
+        tasks = getattr(self, "_generation_tasks", None)
+        if tasks is None:
+            tasks = self._generation_tasks = set()
+        tasks.add(task)
+        abandoned = False
+
+        def release_slot(completed: asyncio.Task[bytes]) -> None:
+            tasks.discard(completed)
+            self._generation_slots.release()
+            if completed.cancelled():
+                return
+            error = completed.exception()
+            if abandoned and error is not None:
+                logger.warning(
+                    "[meme_forge] 超时后的后台生成任务失败: %s",
+                    error,
+                )
+
+        task.add_done_callback(release_slot)
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            abandoned = True
+            raise
 
     async def dashboard_meme_enabled(self):
         """Enable or disable one meme by stable key from the Dashboard Page."""
@@ -538,9 +587,7 @@ class MemeForgePlugin(Star):
         if meme is None:
             return self._dashboard_error("没有找到该 meme。", 404)
         try:
-            await self._save_disabled_list(
-                self._next_disabled_list([str(meme.key)], enabled)
-            )
+            await self._update_disabled_list([str(meme.key)], enabled)
         except Exception as exc:  # noqa: BLE001 - config storage differs across installs
             logger.exception("[meme_forge] Dashboard 保存禁用列表失败")
             return self._dashboard_error(f"保存设置失败：{exc}", 500)
@@ -570,9 +617,7 @@ class MemeForgePlugin(Star):
             return self._dashboard_error("没有找到可用的 meme。", 404)
 
         try:
-            await self._save_disabled_list(
-                self._next_disabled_list(list(resolved), enabled)
-            )
+            await self._update_disabled_list(list(resolved), enabled)
         except Exception as exc:  # noqa: BLE001 - config storage differs across installs
             logger.exception("[meme_forge] Dashboard 批量保存禁用列表失败")
             return self._dashboard_error(f"保存设置失败：{exc}", 500)
@@ -1000,6 +1045,29 @@ class MemeForgePlugin(Star):
             return
         yield event.chain_result([Comp.Image.fromBytes(output)])
 
+    @filter.command("meme工坊搜索", alias={"meme搜索"})
+    async def search_memes(self, event: AstrMessageEvent):
+        """按名称、触发词、标签或自定义别名搜索已加载的表情。"""
+        query = " ".join(self._command_args(event)).strip()
+        if not query:
+            yield event.plain_result("用法：/meme工坊搜索 <关键词>，例如 /meme搜索 奶茶。")
+            return
+        matches = self.engine.search_memes(query)
+        if not matches:
+            yield event.plain_result(f"没有找到与「{query}」相关的表情。可以换个关键词再试。")
+            return
+
+        lines = [f"找到 {len(matches)} 个相关表情："]
+        for index, meme in enumerate(matches[:15], start=1):
+            keywords = self.engine.get_keywords(meme)
+            trigger = "、".join(keywords) if keywords else str(meme.key)
+            state = "已禁用" if self.engine.is_disabled(meme) else "可用"
+            lines.append(f"{index}. {trigger}（key: {meme.key}，{state}）")
+        if len(matches) > 15:
+            lines.append("仅显示前 15 条，可以增加关键词缩小范围。")
+        lines.append("查看用法：/meme工坊详情 <触发词或 key>")
+        yield event.plain_result("\n".join(lines))
+
     @filter.command("meme工坊详情", alias={"梗图工坊详情"})
     async def meme_details(self, event: AstrMessageEvent):
         """查看一个 meme 的图片、文本和选项参数。"""
@@ -1036,14 +1104,15 @@ class MemeForgePlugin(Star):
         if key is None:
             yield event.plain_result(f"没有找到 meme：{keyword}")
             return
-        disabled = list(self._config_value("disabled_memes", []) or [])
-        meme = self.engine.resolve(key)
-        if meme is not None and self.engine.is_disabled(meme):
+        try:
+            changed = await self._update_disabled_list([key], False)
+        except Exception as exc:  # noqa: BLE001 - config storage differs across installs
+            logger.exception("[meme_forge] 保存禁用列表失败")
+            yield event.plain_result(f"保存设置失败：{exc}")
+            return
+        if not changed:
             yield event.plain_result(f"{key} 已经处于禁用状态。")
             return
-        disabled.append(key)
-        self.config["disabled_memes"] = disabled
-        self.config.save_config()
         yield event.plain_result(f"已禁用 meme：{key}")
 
     @filter.command("meme工坊启用")
@@ -1058,19 +1127,15 @@ class MemeForgePlugin(Star):
         if key is None:
             yield event.plain_result(f"没有找到 meme：{keyword}")
             return
-        disabled = list(self._config_value("disabled_memes", []) or [])
-        matching = {
-            value
-            for value in disabled
-            if self.engine.canonical_key(str(value)) == key or value == key
-        }
-        if not matching:
+        try:
+            changed = await self._update_disabled_list([key], True)
+        except Exception as exc:  # noqa: BLE001 - config storage differs across installs
+            logger.exception("[meme_forge] 保存禁用列表失败")
+            yield event.plain_result(f"保存设置失败：{exc}")
+            return
+        if not changed:
             yield event.plain_result(f"{key} 当前没有被禁用。")
             return
-        self.config["disabled_memes"] = [
-            value for value in disabled if value not in matching
-        ]
-        self.config.save_config()
         yield event.plain_result(f"已启用 meme：{key}")
 
     @filter.command("meme工坊黑名单")
@@ -1762,14 +1827,11 @@ class MemeForgePlugin(Star):
         except asyncio.TimeoutError as exc:
             raise GenerationBusyError from exc
 
-        try:
-            timeout = float(self._config_value("generation_timeout", 30))
-            image = await asyncio.wait_for(
-                self.engine.generate(meme, inputs),
-                timeout=timeout,
-            )
-        finally:
-            self._generation_slots.release()
+        timeout = float(self._config_value("generation_timeout", 30))
+        image = await self._run_with_generation_slot(
+            self.engine.generate(meme, inputs),
+            timeout,
+        )
 
         if self._config_value("compress_output", True):
             max_size = max(128, int(self._config_value("max_output_size", 512)))
@@ -2009,6 +2071,8 @@ class MemeForgePlugin(Star):
         settings = dict(options)
         if not settings.get("scale"):
             settings["scale"] = self._pjsk_output_scale()
+        image_path = pjsk.sticker_path(self.pjsk_assets.images_root, sticker)
+        font_path = self.pjsk_assets.font_path
         timeout = float(self._config_value("generation_timeout", 30))
         try:
             await asyncio.wait_for(
@@ -2017,23 +2081,17 @@ class MemeForgePlugin(Star):
             )
         except asyncio.TimeoutError as exc:
             raise GenerationBusyError from exc
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(
-                    pjsk.render_sticker,
-                    sticker,
-                    text,
-                    image_path=pjsk.sticker_path(
-                        self.pjsk_assets.images_root,
-                        sticker,
-                    ),
-                    font_path=self.pjsk_assets.font_path,
-                    **settings,
-                ),
-                timeout=timeout,
-            )
-        finally:
-            self._generation_slots.release()
+        return await self._run_with_generation_slot(
+            asyncio.to_thread(
+                pjsk.render_sticker,
+                sticker,
+                text,
+                image_path=image_path,
+                font_path=font_path,
+                **settings,
+            ),
+            timeout,
+        )
 
     async def _deliver_pjsk(
         self,

@@ -16,6 +16,8 @@ from urllib.parse import quote
 import aiohttp
 from astrbot.api import logger
 
+from .config import get_config_value
+
 
 class GouqiExtensionError(RuntimeError):
     """Raised when the reviewed Gouqi extension cannot be installed or loaded."""
@@ -197,13 +199,7 @@ class GouqiExtensionManager:
         self._install_lock = asyncio.Lock()
 
     def _config_value(self, key: str, default: Any) -> Any:
-        try:
-            return self.config.get(key, default)
-        except AttributeError:
-            try:
-                return self.config[key]
-            except (KeyError, TypeError):
-                return default
+        return get_config_value(self.config, key, default)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
